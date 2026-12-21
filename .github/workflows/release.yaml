@@ -1,0 +1,90 @@
+name: Release
+
+# Each module is released by pushing a tag with its directory as the prefix,
+# such as run/v0.1.0 or slogcloud/v0.1.0.
+on:
+  push:
+    tags:
+      - run/v*
+      - slogcloud/v*
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    permissions:
+      # To create the GitHub release.
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          # All tags, to find this module's previous release.
+          fetch-depth: 0
+
+      - name: Read the tag
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          module="${TAG%/v*}"
+          version="${TAG#"$module"/}"
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG isn't a semantic version tag"
+            exit 1
+          fi
+          previous="$(git tag --list "$module/v*" --sort=-v:refname | grep -vxF "$TAG" | head -n 1 || true)"
+          {
+            echo "module=$module"
+            echo "version=$version"
+            echo "previous=$previous"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: ${{ steps.tag.outputs.module }}/go.sum
+
+      - name: Check go.mod has no replace directives
+        working-directory: ${{ steps.tag.outputs.module }}
+        run: |
+          if [ "$(go mod edit -json | jq '.Replace | length')" != 0 ]; then
+            echo "::error::Remove the replace directives from go.mod: users of the module can't see them"
+            exit 1
+          fi
+
+      - name: Test
+        working-directory: ${{ steps.tag.outputs.module }}
+        run: go test -race ./...
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PREVIOUS: ${{ steps.tag.outputs.previous }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          args=(--verify-tag --title "$TAG" --generate-notes)
+          if [ -n "$PREVIOUS" ]; then
+            args+=(--notes-start-tag "$PREVIOUS")
+          fi
+          # Before v1, any release may break the API.
+          if [[ "$VERSION" == v0.* || "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$TAG" "${args[@]}"
+
+      - name: Publish to the Go module proxy
+        env:
+          MODULE: github.com/${{ github.repository }}/${{ steps.tag.outputs.module }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        # Fetching the version makes proxy.golang.org cache it, so it shows
+        # on pkg.go.dev straight away.
+        working-directory: ${{ runner.temp }}
+        run: GOPROXY=https://proxy.golang.org go list -m "$MODULE@$VERSION"
