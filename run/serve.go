@@ -1,0 +1,287 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/metric/noop"
+
+	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+)
+
+const (
+	defaultDrainTimeout = 8 * time.Second
+	readHeaderTimeout   = 10 * time.Second
+	readinessTimeout    = 800 * time.Millisecond
+
+	readinessPath = "/health/ready"
+	livenessPath  = "/health/live"
+)
+
+// Serve serves HTTP with h until ctx is cancelled, then stops accepting
+// connections and waits for requests in flight to finish, for up to 8
+// seconds (see [WithDrainTimeout]). It returns nil after a shutdown, or the
+// error that stopped the server.
+//
+// It listens on PORT, or 8080 if PORT isn't set: on all interfaces on Cloud
+// Run, and on localhost elsewhere. A Cloud Run service sets PORT only for
+// its ingress container, so in a sidecar Serve fails rather than guess. In
+// a job, which shouldn't listen, Serve fails too.
+//
+// Serve answers Cloud Run's probes at /health/ready, for startup and
+// readiness probes, and /health/live, for liveness probes. Those requests
+// never reach h and aren't traced. Point both the startup and readiness
+// probes at /health/ready. A nil h serves only the probes, which suits a
+// worker pool.
+//
+// Every other request gets a server span, joined to the trace Cloud Run
+// starts, and a context that slog handlers use to correlate logs with the
+// request. A panic in h is logged with its stack and answered with status
+// 500, or ends the connection if the response has started.
+//
+// Request contexts aren't cancelled when ctx is: they're cancelled when
+// draining ends, so requests in flight can finish.
+func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
+	o := serveOptions{drainTimeout: defaultDrainTimeout}
+	for _, option := range options {
+		option(&o)
+	}
+
+	if job := Job(); job != "" {
+		if o.listener != nil {
+			o.listener.Close()
+		}
+		return fmt.Errorf("run: Serve called in Cloud Run job %s, which can't receive requests", job)
+	}
+
+	listener := o.listener
+	if listener == nil {
+		address, err := listenAddress()
+		if err != nil {
+			return err
+		}
+		listener, err = net.Listen("tcp", address)
+		if err != nil {
+			return fmt.Errorf("run: %w", err)
+		}
+	}
+
+	var draining atomic.Bool
+	requestContext, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRequests()
+
+	server := &http.Server{
+		Handler:           newHandler(h, &draining, o.checks),
+		ReadHeaderTimeout: readHeaderTimeout,
+		BaseContext:       func(net.Listener) context.Context { return requestContext },
+	}
+	if o.h2c {
+		server.Protocols = new(http.Protocols)
+		server.Protocols.SetHTTP1(true)
+		server.Protocols.SetUnencryptedHTTP2(true)
+	}
+	for _, fn := range o.server {
+		fn(server)
+	}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- server.Serve(listener) }()
+	slog.InfoContext(ctx, "serving", "address", listener.Addr().String())
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("run: %w", err)
+	case <-ctx.Done():
+	}
+
+	draining.Store(true)
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), o.drainTimeout)
+	defer cancelDrain()
+	err := server.Shutdown(drainCtx)
+	// Cancel requests still running, then close their connections.
+	cancelRequests()
+	if errors.Is(err, context.DeadlineExceeded) {
+		slog.WarnContext(ctx, "requests still running after the drain timeout", "timeout", o.drainTimeout)
+		err = server.Close()
+	}
+	<-serveErr
+	if err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	return nil
+}
+
+func listenAddress() (string, error) {
+	port := os.Getenv(portVariable)
+	if port == "" {
+		if Service() != "" {
+			return "", fmt.Errorf("run: %s isn't set; in a Cloud Run service, only the ingress container gets a port", portVariable)
+		}
+		port = "8080"
+	}
+	host := "localhost"
+	if OnCloudRun() {
+		// Cloud Run sends requests to all interfaces. Locally, localhost
+		// avoids firewall prompts for every new binary.
+		host = ""
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// newHandler routes the probe paths to the health handlers and everything
+// else through tracing and panic recovery to h.
+func newHandler(h http.Handler, draining *atomic.Bool, checks []readinessCheck) http.Handler {
+	if h == nil {
+		h = http.NotFoundHandler()
+	}
+	traced := otelhttp.NewHandler(
+		recoverPanics(otelhttp.RouteMiddleware(h)),
+		"",
+		otelhttp.WithRouteTracking(),
+		// Cloud Run already records request count and latency for free.
+		otelhttp.WithMeterProvider(noop.NewMeterProvider()),
+	)
+	ready := readiness(draining, checks)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case readinessPath:
+			probe(w, r, ready)
+		case livenessPath:
+			probe(w, r, func(context.Context) bool { return true })
+		default:
+			traced.ServeHTTP(w, r)
+		}
+	})
+}
+
+// probe answers a health probe with a bare status, so the reason for a
+// failure, which the log has, isn't exposed to the internet.
+func probe(w http.ResponseWriter, r *http.Request, healthy func(context.Context) bool) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if healthy(r.Context()) {
+		w.WriteHeader(http.StatusOK)
+	} else {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
+}
+
+// readiness runs every check in parallel under one deadline, and fails
+// while draining.
+func readiness(draining *atomic.Bool, checks []readinessCheck) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if draining.Load() {
+			return false
+		}
+		if len(checks) == 0 {
+			return true
+		}
+		ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
+		defer cancel()
+
+		results := make(chan error, len(checks))
+		for _, c := range checks {
+			go func() {
+				err := c.check(ctx)
+				if err != nil {
+					err = fmt.Errorf("%s: %w", c.name, err)
+				}
+				results <- err
+			}()
+		}
+		healthy := true
+		for remaining := len(checks); remaining > 0; remaining-- {
+			select {
+			case err := <-results:
+				if err != nil {
+					healthy = false
+					slog.WarnContext(ctx, "readiness check failed", "error", err)
+				}
+			case <-ctx.Done():
+				slog.WarnContext(ctx, "readiness checks timed out", "timeout", readinessTimeout, "unfinished", remaining)
+				return false
+			}
+		}
+		return healthy
+	}
+}
+
+// recoverPanics logs a panic in h with its stack and answers 500, or aborts
+// the connection if the response has started. It also adds the request to
+// the context for Error Reporting.
+func recoverPanics(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(slogcloud.ContextWithRequest(r.Context(), r))
+		tracked := &trackingWriter{ResponseWriter: w}
+		defer func() {
+			v := recover()
+			if v == nil {
+				return
+			}
+			if v == http.ErrAbortHandler {
+				panic(v)
+			}
+			stack := fmt.Sprintf("panic: %v\n\n%s", v, debug.Stack())
+			slog.ErrorContext(r.Context(), "panic serving request", "panic", v, slogcloud.StackTrace(stack))
+			if tracked.started() {
+				panic(http.ErrAbortHandler)
+			}
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		}()
+		h.ServeHTTP(tracked, r)
+	})
+}
+
+// trackingWriter records whether the response has started.
+type trackingWriter struct {
+	http.ResponseWriter
+	mu      sync.Mutex
+	written bool
+}
+
+func (w *trackingWriter) WriteHeader(code int) {
+	if code >= 200 || code == http.StatusSwitchingProtocols {
+		w.mark()
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *trackingWriter) Write(b []byte) (int, error) {
+	w.mark()
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush implements http.Flusher, which handlers often check for directly.
+func (w *trackingWriter) Flush() {
+	w.mark()
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *trackingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *trackingWriter) mark() {
+	w.mu.Lock()
+	w.written = true
+	w.mu.Unlock()
+}
+
+func (w *trackingWriter) started() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.written
+}

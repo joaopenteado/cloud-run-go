@@ -1,0 +1,43 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /run
+      - /slogcloud
+      - /examples
+    schedule:
+      interval: weekly
+    assignees:
+      - joaopenteado
+    groups:
+      # OpenTelemetry modules release together, and mixing versions breaks
+      # builds.
+      opentelemetry:
+        patterns:
+          - go.opentelemetry.io/*
+      patch:
+        update-types:
+          - patch
+      minor:
+        update-types:
+          - minor
+      major:
+        update-types:
+          - major
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - joaopenteado
+    groups:
+      patch:
+        update-types:
+          - patch
+      minor:
+        update-types:
+          - minor
+      major:
+        update-types:
+          - major

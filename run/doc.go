@@ -1,0 +1,54 @@
+// Package run starts Go programs on Cloud Run: services, jobs and worker
+// pools, with logging, tracing, custom metrics, health checks and graceful
+// shutdown set up the way Cloud Run expects.
+//
+// A program's main is one line. A service ends its function with [Serve]:
+//
+//	func main() {
+//		run.Main(func(ctx context.Context) error {
+//			mux := http.NewServeMux()
+//			mux.HandleFunc("GET /hello", hello)
+//			return run.Serve(ctx, mux)
+//		})
+//	}
+//
+// A job does its work and returns:
+//
+//	func main() {
+//		run.Main(func(ctx context.Context) error {
+//			return process(ctx, run.Task().Index)
+//		})
+//	}
+//
+// # What Main sets up
+//
+// [Main] installs a [log/slog] default logger: Cloud Logging JSON on stdout
+// on Cloud Run (see the slogcloud module), text on stderr elsewhere, at the
+// level in LOG_LEVEL. On Cloud Run it also exports traces and custom metrics
+// over OTLP to telemetry.googleapis.com with Application Default
+// Credentials, configured by the standard OTEL_* environment variables.
+// Metrics are on so that otel.Meter works in app code, but the library
+// records none of its own, because Cloud Run already provides request
+// metrics for free.
+//
+// The context passed to the function is cancelled on SIGTERM. Cloud Run
+// sends SIGKILL 10 seconds later, so [Serve] drains requests for up to 8
+// seconds and Main flushes telemetry in what's left. A second SIGTERM or
+// interrupt exits at once.
+//
+// # Instance information
+//
+// Functions that read Cloud Run's environment variables, such as [Service],
+// [Job] and [Task], are free to call. [Project] and [Region] ask the
+// metadata server the first time they're called and keep the answer.
+//
+// # Configuration
+//
+// Every setting is taken from an option in code first, then an environment
+// variable, then a default. Deployment choices live in environment
+// variables: PORT, LOG_LEVEL, OTEL_SDK_DISABLED, OTEL_TRACES_SAMPLER,
+// OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_RESOURCE_ATTRIBUTES and the rest of the
+// OpenTelemetry SDK's variables. GOOGLE_CLOUD_PROJECT and
+// GOOGLE_CLOUD_REGION override the metadata server, which helps locally and
+// in tests.
+package run
