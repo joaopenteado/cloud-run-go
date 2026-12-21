@@ -1,0 +1,36 @@
+name: Dependabot auto-merge
+
+# Turns on auto-merge for Dependabot's patch, minor and OpenTelemetry group
+# pull requests, so they merge once the required checks pass. Major updates
+# wait for a person. Needs "Allow auto-merge" in the repository settings and
+# a rule on main that requires CI, or GitHub merges straight away.
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          TITLE: ${{ github.event.pull_request.title }}
+        # Group names come from .github/dependabot.yaml, and Dependabot puts
+        # them in the title: "Bump the minor group ..." or "Bump x from 1.2.0
+        # to 1.3.0 in the minor group".
+        run: |
+          if [[ "$TITLE" =~ the\ (patch|minor|opentelemetry)\ group ]]; then
+            gh pr merge --auto --squash "$PR_URL"
+          else
+            echo "Not a patch, minor or OpenTelemetry group update; leaving it for review."
+          fi

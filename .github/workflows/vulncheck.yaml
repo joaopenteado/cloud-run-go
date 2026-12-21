@@ -1,0 +1,44 @@
+name: Vulnerability check
+
+# govulncheck reports known vulnerabilities in code the modules actually
+# call. It runs weekly too, because new reports arrive without code changes.
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "17 0 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOVULNCHECK_VERSION: v1.11.0
+
+jobs:
+  govulncheck:
+    name: govulncheck (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [run, slogcloud]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      - name: Run govulncheck
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...

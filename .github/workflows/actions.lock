@@ -9,6 +9,10 @@ workflows:
     '.github/workflows/release.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
+    '.github/workflows/dependabot-auto-merge.yaml': []
+    '.github/workflows/vulncheck.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-go@v7.1.0'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
