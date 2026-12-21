@@ -17,7 +17,7 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
-	github.com/penteado-cloud/cloud-run-go/slogcloud v0.0.0-00010101000000-000000000000 // indirect
+	github.com/penteado-cloud/cloud-run-go/slogcloud v0.1.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0 // indirect
@@ -39,5 +39,3 @@ require (
 )
 
 replace github.com/penteado-cloud/cloud-run-go/run => ../run
-
-replace github.com/penteado-cloud/cloud-run-go/slogcloud => ../slogcloud
