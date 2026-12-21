@@ -140,6 +140,27 @@ func TestGolden(t *testing.T) {
 			},
 		},
 		{
+			name:    "reserved keys",
+			options: &slogcloud.Options{Service: "api"},
+			log: func(l *slog.Logger) {
+				l.With("message", "from With").Error("real message",
+					"severity", "DEBUG",
+					"context", map[string]string{"user": "1"},
+					slog.Group("attributes", "existing", true),
+					slog.Group("nested", "message", "fine inside a group"),
+				)
+			},
+		},
+		{
+			name: "typed nil errors",
+			log: func(l *slog.Logger) {
+				var nilPointer *panickyError
+				l.Info("nil pointer", "error", nilPointer)
+				l.Info("panicking error", "error", &panickyError{panics: true})
+				l.Info("panicking marshaler", "value", panickyMarshaler{})
+			},
+		},
+		{
 			name: "values",
 			log: func(l *slog.Logger) {
 				l.Info("values",
@@ -217,6 +238,21 @@ func (h fixedTime) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (h fixedTime) WithGroup(name string) slog.Handler {
 	return fixedTime{h.Handler.WithGroup(name), h.time}
 }
+
+// panickyError's Error method dereferences its receiver, so it panics on a
+// nil pointer, and can be told to panic anyway.
+type panickyError struct{ panics bool }
+
+func (e *panickyError) Error() string {
+	if e.panics {
+		panic("Error panicked")
+	}
+	return "never"
+}
+
+type panickyMarshaler struct{}
+
+func (panickyMarshaler) MarshalJSON() ([]byte, error) { panic("MarshalJSON panicked") }
 
 type valuer struct{}
 

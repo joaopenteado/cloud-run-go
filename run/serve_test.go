@@ -1,13 +1,16 @@
 package run
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -500,4 +503,118 @@ func TestListenAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPanickingReadinessCheck(t *testing.T) {
+	clearEnvironment(t)
+	logs := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		client, cancel, result := startServe(t, nil,
+			WithReadinessCheck("broken", func(context.Context) error {
+				var m map[string]int
+				m["x"] = 1 // panics: assignment to a nil map
+				return nil
+			}),
+			WithReadinessCheck("fine", func(context.Context) error { return nil }),
+		)
+		if got, _ := get(t, client, "GET", "/health/ready"); got != 503 {
+			t.Errorf("ready with a panicking check = %d, want 503", got)
+		}
+		// The server is still up.
+		if got, _ := get(t, client, "GET", "/health/live"); got != 200 {
+			t.Errorf("live after a panicking check = %d, want 200", got)
+		}
+		cancel()
+		<-result
+	})
+	entry := logs.find(t, "panic in readiness check")
+	if entry["check"] != "broken" || !strings.HasPrefix(entry["stack_trace"].(string), "panic: assignment to entry in nil map") {
+		t.Errorf("entry = %v, want the broken check's panic with its stack", entry)
+	}
+	if !strings.Contains(logs.find(t, "readiness check failed")["error"].(string), "broken: panic: assignment") {
+		t.Error("the failed check isn't reported as a panic")
+	}
+}
+
+// TestMultipartTempFilesRemoved checks that the temporary files of a parsed
+// multipart form are removed after the request, although the handler sees a
+// copy of the request.
+func TestMultipartTempFilesRemoved(t *testing.T) {
+	clearEnvironment(t)
+	captureLogs(t)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	synctest.Test(t, func(t *testing.T) {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Keep at most 1 KiB in memory, so the file goes to disk.
+			if err := r.ParseMultipartForm(1 << 10); err != nil {
+				t.Errorf("parsing the form: %v", err)
+				return
+			}
+			entries, _ := os.ReadDir(temp)
+			if len(entries) == 0 {
+				t.Error("the upload wasn't written to a temporary file; the test checks nothing")
+			}
+		})
+		client, cancel, result := startServe(t, h)
+
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		part, _ := form.CreateFormFile("upload", "big.bin")
+		part.Write(bytes.Repeat([]byte("x"), 64<<10))
+		form.Close()
+		response, err := client.Post("http://service/upload", form.FormDataContentType(), &body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+
+		cancel()
+		<-result
+		synctest.Wait()
+	})
+	if entries, _ := os.ReadDir(temp); len(entries) != 0 {
+		t.Errorf("%d temporary files left behind", len(entries))
+	}
+}
+
+func TestHijack(t *testing.T) {
+	clearEnvironment(t)
+	captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("the response writer isn't an http.Hijacker")
+				http.Error(w, "no hijacking", 500)
+				return
+			}
+			conn, buffered, err := hijacker.Hijack()
+			if err != nil {
+				t.Errorf("Hijack: %v", err)
+				return
+			}
+			defer conn.Close()
+			buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\nhello")
+			buffered.Flush()
+		})
+		client, cancel, result := startServe(t, h)
+
+		request, _ := http.NewRequest("GET", "http://service/socket", nil)
+		request.Header.Set("Connection", "Upgrade")
+		request.Header.Set("Upgrade", "echo")
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("status = %d, want 101", response.StatusCode)
+		}
+		if got, _ := io.ReadAll(response.Body); string(got) != "hello" {
+			t.Errorf("read %q over the upgraded connection, want hello", got)
+		}
+		cancel()
+		<-result
+	})
 }

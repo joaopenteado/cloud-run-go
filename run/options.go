@@ -28,9 +28,13 @@ type mainOptions struct {
 
 // WithTelemetry turns trace and metric export on or off. By default it's on
 // on Cloud Run and off elsewhere, and OTEL_SDK_DISABLED=true turns it off
-// even when enabled here. Turning it on locally needs OTEL_EXPORTER_OTLP_ENDPOINT
-// pointing at a collector, or Application Default Credentials for Google's
-// endpoint.
+// even when enabled here.
+//
+// To turn it on locally, either point OTEL_EXPORTER_OTLP_ENDPOINT at a
+// collector, or use Google's endpoint with Application Default Credentials.
+// With user credentials from `gcloud auth application-default login`,
+// Google also needs a quota project: set it with `gcloud auth
+// application-default set-quota-project` or GOOGLE_CLOUD_QUOTA_PROJECT.
 func WithTelemetry(enabled bool) Option {
 	return func(o *mainOptions) { o.telemetry = &enabled }
 }

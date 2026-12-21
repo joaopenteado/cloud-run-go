@@ -59,6 +59,7 @@ gcloud run deploy my-service --source . \
 | `LOG_LEVEL` | `debug`, `info` (default), `warn` or `error`. |
 | `PORT` | Port to listen on. Cloud Run sets it; the local default is 8080. |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_REGION` | Override the metadata server, for local runs and tests. |
+| `GOOGLE_CLOUD_QUOTA_PROJECT` | Project billed for telemetry sent with user credentials, when running locally with `run.WithTelemetry(true)`. Defaults to the quota project of `gcloud auth application-default login`. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing and metrics off. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Send telemetry somewhere other than Google, such as a local collector. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. The default, `parentbased_always_on`, follows Cloud Run's decision for requests. |
@@ -79,7 +80,7 @@ go work init ./run ./slogcloud ./examples
 go test -race ./run/... ./slogcloud/...
 ```
 
-To release, push a tag such as `slogcloud/v0.1.0`. The release workflow tests the module, checks that its `go.mod` has no `replace` directives, creates a GitHub release, and tells the Go module proxy about the version. Release `slogcloud` before a `run` version that needs it.
+To release, push a tag such as `slogcloud/v0.1.0`. The release workflow tests the module, checks that its `go.mod` has no `replace` directives, creates a GitHub release, and tells the Go module proxy about the version. Release `slogcloud` before a `run` version that needs it. Until the first tags, `run` and `examples` reach `slogcloud` and `run` through `replace` directives; after tagging, require the tagged versions and drop them.
 
 ## Licence
 

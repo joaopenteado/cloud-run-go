@@ -2,7 +2,14 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,6 +17,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/oauth"
 )
 
 func TestIsGoogle(t *testing.T) {
@@ -51,7 +59,7 @@ func stubCredentials(t *testing.T, err error) *int {
 	t.Helper()
 	calls := new(int)
 	original := googleCredentials
-	googleCredentials = func(context.Context) (credentials.PerRPCCredentials, error) {
+	googleCredentials = func(context.Context, string) (credentials.PerRPCCredentials, error) {
 		*calls++
 		return nil, err
 	}
@@ -166,5 +174,125 @@ func TestResourceEnvironmentOverrides(t *testing.T) {
 	}
 	if attributes["cloud.region"] != "r" || attributes["service.instance.id"] != "i" {
 		t.Errorf("built-in attributes missing: %v", attributes)
+	}
+}
+
+// writeCredentials writes an authorized_user credentials file, as `gcloud
+// auth application-default login` does, and points ADC at it.
+func writeCredentials(t *testing.T, quotaProject string) {
+	t.Helper()
+	file := map[string]string{
+		"type":          "authorized_user",
+		"client_id":     "id.apps.googleusercontent.com",
+		"client_secret": "secret",
+		"refresh_token": "token",
+	}
+	if quotaProject != "" {
+		file["quota_project_id"] = quotaProject
+	}
+	b, _ := json.Marshal(file)
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+}
+
+func TestQuotaProject(t *testing.T) {
+	for _, test := range []struct {
+		name                     string
+		fileProject, environment string
+		headers, signalHeaders   string
+		want                     string
+	}{
+		{name: "none"},
+		{name: "from the credentials file", fileProject: "file-project", want: "file-project"},
+		{name: "environment wins", fileProject: "file-project", environment: "env-project", want: "env-project"},
+		{name: "already in the headers", environment: "env-project", headers: "x-goog-user-project=other", want: ""},
+		{name: "already in the signal's headers", fileProject: "file-project", signalHeaders: "X-Goog-User-Project=other", want: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			writeCredentials(t, test.fileProject)
+			t.Setenv(quotaProjectVariable, test.environment)
+			t.Setenv(headersVariable, test.headers)
+			t.Setenv(traceHeadersVariable, test.signalHeaders)
+
+			creds, err := googleCredentials(context.Background(), traceHeadersVariable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if q, ok := creds.(quotaProjectCredentials); ok {
+				got = q.project
+			}
+			if got != test.want {
+				t.Errorf("quota project = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+type fixedCredentials map[string]string
+
+func (f fixedCredentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return f, nil
+}
+
+func (fixedCredentials) RequireTransportSecurity() bool { return true }
+
+func TestQuotaProjectHeader(t *testing.T) {
+	inner := fixedCredentials{"authorization": "Bearer x"}
+	creds := quotaProjectCredentials{PerRPCCredentials: inner, project: "billing"}
+	metadata, err := creds.GetRequestMetadata(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata["authorization"] != "Bearer x" || metadata["x-goog-user-project"] != "billing" {
+		t.Errorf("metadata = %v", metadata)
+	}
+	if len(inner) != 1 {
+		t.Error("the wrapped credentials' map was changed")
+	}
+	if !creds.RequireTransportSecurity() {
+		t.Error("transport security requirement lost")
+	}
+}
+
+// TestCredentialsOutliveContext checks that a token refresh after the
+// setup context is cancelled, as on SIGTERM before the final flush, still
+// works.
+func TestCredentialsOutliveContext(t *testing.T) {
+	var refreshes atomic.Int32
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshes.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"access_token":"fresh","token_type":"Bearer","expires_in":3600}`)
+	}))
+	defer tokenServer.Close()
+
+	file := map[string]string{
+		"type": "authorized_user", "client_id": "id", "client_secret": "secret",
+		"refresh_token": "token", "token_uri": tokenServer.URL,
+	}
+	b, _ := json.Marshal(file)
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	os.WriteFile(path, b, 0o600)
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", path)
+	t.Setenv(quotaProjectVariable, "")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	creds, err := googleCredentials(ctx, traceHeadersVariable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+
+	// gRPC calls this through GetRequestMetadata on a secure connection.
+	token, err := creds.(oauth.TokenSource).Token()
+	if err != nil {
+		t.Fatalf("token refresh after cancellation: %v", err)
+	}
+	if token.AccessToken != "fresh" || refreshes.Load() != 1 {
+		t.Errorf("token = %q after %d refreshes", token.AccessToken, refreshes.Load())
 	}
 }

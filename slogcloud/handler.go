@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"reflect"
 	"runtime"
 	"strconv"
 	"sync"
@@ -150,9 +151,9 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 	message := r.Message
 	if firstError != nil {
 		if message == "" {
-			message = firstError.Error()
+			message = errorMessage(firstError)
 		} else {
-			message += ": " + firstError.Error()
+			message += ": " + errorMessage(firstError)
 		}
 	}
 	e.key(messageKey)
@@ -197,6 +198,7 @@ func (h *Handler) Handle(ctx context.Context, r slog.Record) error {
 		h.writeErrorEvent(&e, ctx, source)
 	}
 
+	root.moveReserved()
 	for _, child := range root.children {
 		e.attr(child)
 	}
@@ -306,7 +308,7 @@ func findError(a slog.Attr) error {
 	v := a.Value.Resolve()
 	switch v.Kind() {
 	case slog.KindAny:
-		if err, ok := v.Any().(error); ok {
+		if err, ok := v.Any().(error); ok && !isNilPointer(err) {
 			return err
 		}
 	case slog.KindGroup:
@@ -372,6 +374,46 @@ func (n *node) add(a slog.Attr, visit func(slog.Attr)) {
 	}
 	visit(a)
 	n.children = append(n.children, &node{key: a.Key, value: a.Value})
+}
+
+// reservedKeys are the top-level fields the handler writes itself.
+var reservedKeys = map[string]bool{
+	severityKey:       true,
+	messageKey:        true,
+	timeKey:           true,
+	sourceLocationKey: true,
+	traceKey:          true,
+	spanIDKey:         true,
+	traceSampledKey:   true,
+	typeKey:           true,
+	serviceContextKey: true,
+	contextKey:        true,
+	stackTraceKey:     true,
+}
+
+// attributesKey is the group that holds top-level attributes whose names
+// are reserved.
+const attributesKey = "attributes"
+
+// moveReserved moves top-level attributes named like a field the handler
+// writes into the attributes group, so they can't duplicate, and possibly
+// replace, the entry's message, severity or Error Reporting fields.
+func (n *node) moveReserved() {
+	var moved []*node
+	kept := n.children[:0]
+	for _, c := range n.children {
+		if reservedKeys[c.key] {
+			moved = append(moved, c)
+		} else {
+			kept = append(kept, c)
+		}
+	}
+	n.children = kept
+	if len(moved) == 0 {
+		return
+	}
+	group := n.child(attributesKey)
+	group.children = append(group.children, moved...)
 }
 
 // child returns the last child group named name, adding one if there is
@@ -472,16 +514,54 @@ func writeAny(buf *bytes.Buffer, v any) {
 		// Errors rarely marshal to anything useful, and the message is
 		// what a reader wants.
 		if _, ok := v.(json.Marshaler); !ok {
-			writeString(buf, v.Error())
+			writeString(buf, errorMessage(v))
 			return
 		}
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	b, panicked, err := marshal(v)
+	switch {
+	case panicked:
+		writeString(buf, err.Error())
+	case err != nil:
 		writeString(buf, fmt.Sprintf("%+v", v))
-		return
+	default:
+		buf.Write(b)
 	}
-	buf.Write(b)
+}
+
+// marshal is json.Marshal, with a panic in a MarshalJSON method recovered
+// and reported, as slog's own handlers do.
+func marshal(v any) (b []byte, panicked bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			b, panicked, err = nil, true, fmt.Errorf("!PANIC: %v", r)
+		}
+	}()
+	b, err = json.Marshal(v)
+	return b, false, err
+}
+
+// errorMessage returns err.Error(), recovering from a panic in it. A nil
+// pointer whose Error method dereferences it reads "<nil>", as in slog's
+// own handlers.
+func errorMessage(err error) (message string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if v := reflect.ValueOf(err); v.Kind() == reflect.Pointer && v.IsNil() {
+				message = "<nil>"
+				return
+			}
+			message = fmt.Sprintf("!PANIC: %v", r)
+		}
+	}()
+	return err.Error()
+}
+
+// isNilPointer reports whether err is a typed nil pointer, which a log
+// reader wouldn't count as an error.
+func isNilPointer(err error) bool {
+	v := reflect.ValueOf(err)
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // writeString writes s as a JSON string. Unlike encoding/json, it leaves <, >

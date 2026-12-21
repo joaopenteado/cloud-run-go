@@ -5,7 +5,10 @@
 //	go run ./service
 //	curl localhost:8080/greetings/gopher
 //
-// Deploy it with:
+// The examples module builds against this repository's run and slogcloud
+// through replace directives, so it can't be deployed with --source from
+// this directory yet: Cloud Build would upload only examples/. Once run is
+// tagged, require that version instead and deploy with:
 //
 //	gcloud run deploy greeter --source . --set-build-env-vars GOOGLE_BUILDABLE=./service \
 //	  --startup-probe httpGet.path=/health/ready \

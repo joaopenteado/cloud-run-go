@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -195,13 +196,7 @@ func readiness(draining *atomic.Bool, checks []readinessCheck) func(context.Cont
 
 		results := make(chan error, len(checks))
 		for _, c := range checks {
-			go func() {
-				err := c.check(ctx)
-				if err != nil {
-					err = fmt.Errorf("%s: %w", c.name, err)
-				}
-				results <- err
-			}()
+			go func() { results <- runCheck(ctx, c) }()
 		}
 		healthy := true
 		for remaining := len(checks); remaining > 0; remaining-- {
@@ -220,12 +215,35 @@ func readiness(draining *atomic.Bool, checks []readinessCheck) func(context.Cont
 	}
 }
 
+// runCheck runs one readiness check, turning a panic into an error, since
+// nothing else would recover it in this goroutine.
+func runCheck(ctx context.Context, c readinessCheck) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			err = fmt.Errorf("%s: panic: %v", c.name, v)
+			stack := fmt.Sprintf("panic: %v\n\n%s", v, debug.Stack())
+			slog.ErrorContext(ctx, "panic in readiness check", "check", c.name, "panic", v, slogcloud.StackTrace(stack))
+		}
+	}()
+	if err := c.check(ctx); err != nil {
+		return fmt.Errorf("%s: %w", c.name, err)
+	}
+	return nil
+}
+
 // recoverPanics logs a panic in h with its stack and answers 500, or aborts
 // the connection if the response has started. It also adds the request to
 // the context for Error Reporting.
 func recoverPanics(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(slogcloud.ContextWithRequest(r.Context(), r))
+	return http.HandlerFunc(func(w http.ResponseWriter, original *http.Request) {
+		r := original.WithContext(slogcloud.ContextWithRequest(original.Context(), original))
+		defer func() {
+			// net/http removes the temporary files of a parsed multipart
+			// form only from the request it passed in, not from this copy.
+			if r.MultipartForm != nil {
+				original.MultipartForm = r.MultipartForm
+			}
+		}()
 		tracked := &trackingWriter{ResponseWriter: w}
 		defer func() {
 			v := recover()
@@ -269,6 +287,13 @@ func (w *trackingWriter) Write(b []byte) (int, error) {
 func (w *trackingWriter) Flush() {
 	w.mark()
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Hijack implements http.Hijacker, which WebSocket libraries check for
+// directly.
+func (w *trackingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	w.mark()
+	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

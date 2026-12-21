@@ -4,8 +4,10 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
+	"golang.org/x/oauth2/google"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/oauth"
@@ -175,7 +178,7 @@ func traceOptions(ctx context.Context) ([]otlptracegrpc.Option, error) {
 		)
 	}
 	if isGoogle(endpoint) {
-		creds, err := googleCredentials(ctx)
+		creds, err := googleCredentials(ctx, traceHeadersVariable)
 		if err != nil {
 			return nil, err
 		}
@@ -194,7 +197,7 @@ func metricOptions(ctx context.Context) ([]otlpmetricgrpc.Option, error) {
 		)
 	}
 	if isGoogle(endpoint) {
-		creds, err := googleCredentials(ctx)
+		creds, err := googleCredentials(ctx, metricsHeadersVariable)
 		if err != nil {
 			return nil, err
 		}
@@ -229,12 +232,74 @@ func isGoogle(endpoint string) bool {
 	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
 }
 
-// googleCredentials is a variable so that tests can avoid looking up real
-// credentials.
-var googleCredentials = func(ctx context.Context) (credentials.PerRPCCredentials, error) {
-	creds, err := oauth.NewApplicationDefault(ctx, "https://www.googleapis.com/auth/cloud-platform")
+// Header environment variables, general and per signal.
+const (
+	headersVariable        = "OTEL_EXPORTER_OTLP_HEADERS"
+	traceHeadersVariable   = "OTEL_EXPORTER_OTLP_TRACES_HEADERS"
+	metricsHeadersVariable = "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
+)
+
+const (
+	cloudPlatformScope   = "https://www.googleapis.com/auth/cloud-platform"
+	quotaProjectVariable = "GOOGLE_CLOUD_QUOTA_PROJECT"
+	quotaProjectHeader   = "x-goog-user-project"
+)
+
+// googleCredentials finds Application Default Credentials for a signal
+// whose headers come from signalHeadersVariable. It's a variable so that
+// tests can avoid looking up real credentials.
+var googleCredentials = func(ctx context.Context, signalHeadersVariable string) (credentials.PerRPCCredentials, error) {
+	// Token sources from credential files keep this context for every
+	// refresh, and Main's context is cancelled on SIGTERM, before the final
+	// flush, which may need a new token.
+	creds, err := google.FindDefaultCredentials(context.WithoutCancel(ctx), cloudPlatformScope)
 	if err != nil {
 		return nil, fmt.Errorf("finding Application Default Credentials for %s: %w", GoogleEndpoint, err)
 	}
-	return creds, nil
+	var perRPC credentials.PerRPCCredentials = oauth.TokenSource{TokenSource: creds.TokenSource}
+	if project := quotaProject(creds.JSON, signalHeadersVariable); project != "" {
+		perRPC = quotaProjectCredentials{PerRPCCredentials: perRPC, project: project}
+	}
+	return perRPC, nil
+}
+
+// quotaProject returns the project to bill for Telemetry API requests made
+// with user credentials, which Google requires: GOOGLE_CLOUD_QUOTA_PROJECT,
+// or the quota_project_id that `gcloud auth application-default
+// set-quota-project` writes to the credentials file. Service accounts need
+// none. It returns "" when an OTLP headers variable already sets the header,
+// because Google rejects requests that carry it twice.
+func quotaProject(credentialsJSON []byte, signalHeadersVariable string) string {
+	for _, variable := range []string{headersVariable, signalHeadersVariable} {
+		if strings.Contains(strings.ToLower(os.Getenv(variable)), quotaProjectHeader) {
+			return ""
+		}
+	}
+	if project := os.Getenv(quotaProjectVariable); project != "" {
+		return project
+	}
+	var file struct {
+		QuotaProjectID string `json:"quota_project_id"`
+	}
+	if len(credentialsJSON) > 0 && json.Unmarshal(credentialsJSON, &file) == nil {
+		return file.QuotaProjectID
+	}
+	return ""
+}
+
+// quotaProjectCredentials adds the quota project header to every request.
+type quotaProjectCredentials struct {
+	credentials.PerRPCCredentials
+	project string
+}
+
+func (c quotaProjectCredentials) GetRequestMetadata(ctx context.Context, uri ...string) (map[string]string, error) {
+	metadata, err := c.PerRPCCredentials.GetRequestMetadata(ctx, uri...)
+	if err != nil {
+		return nil, err
+	}
+	withProject := make(map[string]string, len(metadata)+1)
+	maps.Copy(withProject, metadata)
+	withProject[quotaProjectHeader] = c.project
+	return withProject, nil
 }
