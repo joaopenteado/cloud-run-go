@@ -7,6 +7,10 @@ updates:
       - /examples
     schedule:
       interval: weekly
+    # Wait a week after a release before proposing it, so a compromised
+    # release is likely caught first. Security updates skip the wait.
+    cooldown:
+      default-days: 7
     assignees:
       - joaopenteado
     groups:
@@ -29,6 +33,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release before proposing it, so a compromised
+    # release is likely caught first. Security updates skip the wait.
+    cooldown:
+      default-days: 7
     assignees:
       - joaopenteado
     groups:

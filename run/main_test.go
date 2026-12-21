@@ -208,7 +208,6 @@ func TestJobSpan(t *testing.T) {
 		"gcp.project_id":      "test-project",
 		"service.name":        "nightly",
 		"service.instance.id": "instance-1",
-		"faas.instance":       "instance-1",
 	} {
 		if resource[key] != want {
 			t.Errorf("resource %s = %q, want %q", key, resource[key], want)

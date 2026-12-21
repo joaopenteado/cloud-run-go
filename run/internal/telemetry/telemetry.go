@@ -144,7 +144,6 @@ func newResource(ctx context.Context, c Config) (*resource.Resource, error) {
 	add(c.ServiceName, semconv.ServiceName)
 	add(c.ServiceVersion, semconv.ServiceVersion)
 	add(c.InstanceID, semconv.ServiceInstanceID)
-	add(c.InstanceID, semconv.FaaSInstance)
 
 	res, err := resource.New(ctx,
 		resource.WithSchemaURL(semconv.SchemaURL),
