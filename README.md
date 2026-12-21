@@ -83,7 +83,7 @@ go work init ./run ./slogcloud ./examples
 go test -race ./run/... ./slogcloud/...
 ```
 
-To release, push a tag such as `slogcloud/v0.1.0`. The release workflow tests the module, checks that its `go.mod` has no `replace` directives, creates a GitHub release, and tells the Go module proxy about the version. Release `slogcloud` before a `run` version that needs it. Until the first tags, `run` and `examples` reach `slogcloud` and `run` through `replace` directives; after tagging, require the tagged versions and drop them.
+To release, push a tag such as `slogcloud/v0.1.0`. The release workflow tests the module, checks that its `go.mod` has no `replace` directives, creates a GitHub release, and tells the Go module proxy about the version. Release `slogcloud` before a `run` version that needs it. `examples` is never released, so it keeps a `replace` directive and always builds against the `run` in this repository.
 
 ## Licence
 
