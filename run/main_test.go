@@ -124,14 +124,14 @@ func TestRunLocalLogsAreText(t *testing.T) {
 	}
 }
 
-func TestRunWithLogger(t *testing.T) {
+func TestRunWithLogHandler(t *testing.T) {
 	clearEnvironment(t)
 	restoreGlobals(t)
 	custom := new(logBuffer)
 	run(context.Background(), func(ctx context.Context) error {
 		slog.InfoContext(ctx, "custom")
 		return nil
-	}, WithLogger(slog.NewJSONHandler(custom, nil)))
+	}, WithLogHandler(slog.NewJSONHandler(custom, nil)))
 	if !strings.Contains(custom.String(), `"msg":"custom"`) {
 		t.Errorf("custom handler got %q", custom.String())
 	}

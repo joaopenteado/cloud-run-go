@@ -46,10 +46,10 @@ func WithMetrics(enabled bool) Option {
 	return func(o *mainOptions) { o.metrics = &enabled }
 }
 
-// WithLogger replaces the default log handler, which writes Cloud Logging
+// WithLogHandler replaces the default log handler, which writes Cloud Logging
 // JSON on Cloud Run and text locally, at the level in LOG_LEVEL. Main still
 // installs it with [slog.SetDefault].
-func WithLogger(h slog.Handler) Option {
+func WithLogHandler(h slog.Handler) Option {
 	return func(o *mainOptions) { o.logger = h }
 }
 
@@ -61,7 +61,6 @@ type serveOptions struct {
 	drainTimeout time.Duration
 	listener     net.Listener
 	server       []func(*http.Server)
-	h2c          bool
 }
 
 type readinessCheck struct {
@@ -99,16 +98,9 @@ func WithListener(l net.Listener) ServeOption {
 }
 
 // WithServer lets fn change the [http.Server] before it starts, for any
-// setting without an option of its own. Serve sets Handler, BaseContext and
-// ReadHeaderTimeout before calling fn; changing Handler or BaseContext
-// breaks health checks and draining.
+// setting without an option of its own. Serve sets Handler, BaseContext,
+// ReadHeaderTimeout and Protocols before calling fn; changing Handler or
+// BaseContext breaks health checks and draining.
 func WithServer(fn func(*http.Server)) ServeOption {
 	return func(o *serveOptions) { o.server = append(o.server, fn) }
-}
-
-// WithH2C accepts HTTP/2 without TLS (h2c) as well as HTTP/1, for services
-// deployed with end-to-end HTTP/2. Cloud Run's health probes still use
-// HTTP/1.
-func WithH2C() ServeOption {
-	return func(o *serveOptions) { o.h2c = true }
 }
