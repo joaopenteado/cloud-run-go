@@ -7,11 +7,11 @@
 //
 // The examples module builds against this repository's run and slogcloud
 // through replace directives, so it can't be deployed with --source from
-// this directory yet: Cloud Build would upload only examples/. Once run is
-// tagged, require that version instead and deploy with:
+// this directory: Cloud Build would upload only examples/. In your own module,
+// require a released version of run and deploy with:
 //
 //	gcloud run deploy greeter --source . --set-build-env-vars GOOGLE_BUILDABLE=./service \
-//	  --startup-probe httpGet.path=/health/ready \
+//	  --startup-probe httpGet.path=/health/ready,periodSeconds=1,failureThreshold=60 \
 //	  --liveness-probe httpGet.path=/health/live
 package main
 

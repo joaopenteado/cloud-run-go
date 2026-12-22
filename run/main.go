@@ -31,6 +31,15 @@ const (
 	// minimumFlush is the least time Main spends flushing telemetry, even
 	// when the grace period has run out.
 	minimumFlush = time.Second
+	// overrunSpanFlush is how long after SIGTERM Main flushes spans if fn is
+	// still running. It comes after Serve's default drain timeout, and leaves
+	// 1.5 seconds before SIGKILL.
+	overrunSpanFlush = 8500 * time.Millisecond
+	// overrunMetricFlush is the same for metrics. Cloud Monitoring rejects
+	// points less than 5 seconds after the last one in their time series, so
+	// this flush makes the one after fn returns useless. It therefore waits
+	// as long as it can, to leave fn time to return first.
+	overrunMetricFlush = shutdownGrace - minimumFlush
 	// startupLookupTimeout bounds the metadata lookups at startup.
 	startupLookupTimeout = 5 * time.Second
 )
@@ -48,7 +57,19 @@ const instrumentationName = "github.com/penteado-cloud/cloud-run-go/run"
 // The context passed to fn is cancelled on SIGTERM or interrupt. A second
 // signal exits at once with status 1. When fn returns, Main flushes
 // telemetry: within Cloud Run's 10-second shutdown window after a signal,
-// or for up to 10 seconds when fn finished on its own.
+// or for up to 10 seconds when fn finished on its own. If fn is still
+// running 8.5 seconds after a signal, Main ends the job span and flushes the
+// spans recorded so far, because Cloud Run is about to kill the process. That
+// job span has an event saying fn was still running, and no error status,
+// because fn may yet succeed. Main flushes metrics the same way after 9
+// seconds.
+//
+// Main doesn't wait for goroutines that fn started: fn must wait for them
+// itself, or a shutdown cuts them off. An errgroup does that well.
+//
+// Returning the context's error after a signal is a normal way to stop, so
+// it isn't logged as an error. The status is then 0, except in a job, where
+// it's 1 so that Cloud Run retries the unfinished task.
 //
 // In a Cloud Run job, fn runs inside a span named after the job.
 func Main(fn func(ctx context.Context) error, options ...Option) {
@@ -156,9 +177,10 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 		logger.Warn("opentelemetry", "error", err)
 	}))
 
-	shutdownTelemetry := func(context.Context) error { return nil }
+	nothing := func(context.Context) error { return nil }
+	flushSpans, flushMetrics, shutdownTelemetry := nothing, nothing, nothing
 	if telemetryOn {
-		shutdown, err := telemetry.Setup(ctx, telemetry.Config{
+		t, err := telemetry.Setup(ctx, telemetry.Config{
 			Project:        instance.project,
 			Region:         instance.region,
 			InstanceID:     instance.id,
@@ -173,7 +195,7 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 			// Telemetry is worth having but not worth failing over.
 			logger.ErrorContext(ctx, "telemetry is off", "error", err)
 		} else {
-			shutdownTelemetry = shutdown
+			flushSpans, flushMetrics, shutdownTelemetry = t.FlushSpans, t.FlushMetrics, t.Shutdown
 		}
 	}
 
@@ -191,14 +213,67 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 		)
 	}
 
+	// shutdownStart is when the context was cancelled. Call it only once it
+	// has been.
+	shutdownStart := func() time.Time {
+		if t := cancelledAt.Load(); t != nil {
+			return *t
+		}
+		return time.Now()
+	}
+
+	returned := make(chan struct{})
+	// onOverrun calls flush if fn is still running this long after the
+	// context was cancelled.
+	onOverrun := func(after time.Duration, flush func(context.Context) error) {
+		select {
+		case <-returned:
+			return
+		case <-ctx.Done():
+		}
+		start := shutdownStart()
+		select {
+		case <-returned:
+			return
+		case <-time.After(time.Until(start.Add(after))):
+		}
+		flushCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), start.Add(shutdownGrace))
+		defer cancel()
+		if err := flush(flushCtx); err != nil {
+			logger.WarnContext(ctx, "flushing telemetry", "error", err)
+		}
+	}
+	go onOverrun(overrunSpanFlush, func(flushCtx context.Context) error {
+		logger.WarnContext(ctx, "still running after the shutdown signal, flushing telemetry now", "elapsed", time.Since(shutdownStart()))
+		if span != nil {
+			// A span is exported only once it ends, and can't change after
+			// that. fn may still succeed, so don't call it an error.
+			span.AddEvent("still running near the end of Cloud Run's shutdown window")
+			span.End()
+		}
+		return flushSpans(flushCtx)
+	})
+	go onOverrun(overrunMetricFlush, flushMetrics)
+
+	err := call(ctx, fn)
+	close(returned)
+
 	code := 0
-	if err := call(ctx, fn); err != nil {
-		code = 1
+	if err != nil {
 		var p *panicError
-		if errors.As(err, &p) {
+		switch {
+		case errors.As(err, &p):
+			code = 1
 			logger.ErrorContext(ctx, "panic", "panic", p.value, slogcloud.StackTrace(p.trace()))
-		} else {
+		case ctx.Err() == nil || !onlyCancellation(err, context.Cause(ctx)):
+			code = 1
 			logger.ErrorContext(ctx, "exiting", "error", err)
+		case Job() != "":
+			// The task didn't finish, so let Cloud Run retry it.
+			code = 1
+			logger.WarnContext(ctx, "stopped before finishing", "error", err)
+		default:
+			logger.InfoContext(ctx, "stopped", "error", err)
 		}
 		if span != nil {
 			span.RecordError(err)
@@ -219,6 +294,27 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 		logger.WarnContext(ctx, "flushing telemetry", "error", err)
 	}
 	return code
+}
+
+// onlyCancellation reports whether err says no more than that the context
+// was cancelled, with cause. An error that also holds a real failure, such as
+// one from [errors.Join], doesn't count.
+func onlyCancellation(err, cause error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		errs := e.Unwrap()
+		for _, err := range errs {
+			if !onlyCancellation(err, cause) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		if inner := e.Unwrap(); inner != nil {
+			return onlyCancellation(inner, cause)
+		}
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, cause)
 }
 
 func (o *mainOptions) telemetryEnabled(onCloudRun bool) bool {
