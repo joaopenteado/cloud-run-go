@@ -28,7 +28,7 @@ func clearEnvironment(t *testing.T) {
 		serviceVariable, revisionVariable, poolRevisionVariable, jobVariable,
 		executionVariable, taskIndexVariable, taskAttemptVariable,
 		taskCountVariable, workerPoolVariable, portVariable, logLevelVariable,
-		projectVariable, regionVariable, sdkDisabledVariable,
+		projectVariable, regionVariable, sdkDisabledVariable, telemetryFlushVariable,
 		"GCE_METADATA_HOST",
 		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_TRACES_SAMPLER", "OTEL_RESOURCE_ATTRIBUTES", "OTEL_SERVICE_NAME",
 	} {

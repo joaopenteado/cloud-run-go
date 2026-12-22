@@ -93,6 +93,7 @@ func TestRunLogsPanicsWithStack(t *testing.T) {
 func TestRunFailsFastOnBadConfiguration(t *testing.T) {
 	for name, environment := range map[string]map[string]string{
 		"log level": {logLevelVariable: "loud"},
+		"flush":     {telemetryFlushVariable: "per-request"},
 		"task":      {jobVariable: "nightly", taskIndexVariable: "five"},
 	} {
 		t.Run(name, func(t *testing.T) {

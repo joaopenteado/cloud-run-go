@@ -11,12 +11,15 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -45,16 +48,46 @@ type Config struct {
 	// Metrics turns on the meter provider.
 	Metrics bool
 
-	// SpanExporter and MetricReader replace the OTLP exporters. Tests use
-	// them.
-	SpanExporter sdktrace.SpanExporter
-	MetricReader sdkmetric.Reader
+	// SpanExporter and MetricExporter replace the OTLP exporters, and
+	// MetricReader the whole metric pipeline. Tests use them.
+	SpanExporter   sdktrace.SpanExporter
+	MetricExporter sdkmetric.Exporter
+	MetricReader   sdkmetric.Reader
 }
 
 // Telemetry holds the installed providers.
 type Telemetry struct {
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider // nil when metrics are off
+	metricExporter *timedExporter           // nil when metrics are off or read by a test
+}
+
+// timedExporter remembers when it last exported something. It skips exports
+// with no metrics, which the SDK makes when the program has no instruments,
+// so that a flush doesn't wait for one.
+type timedExporter struct {
+	sdkmetric.Exporter
+	exportedAt atomic.Pointer[time.Time]
+}
+
+func (e *timedExporter) Export(ctx context.Context, data *metricdata.ResourceMetrics) error {
+	if len(data.ScopeMetrics) == 0 {
+		return nil
+	}
+	now := time.Now()
+	e.exportedAt.Store(&now)
+	return e.Exporter.Export(ctx, data)
+}
+
+// MetricsExportedAt returns when metrics were last exported, whether by
+// FlushMetrics or the SDK's timer. It's the zero time if they never were.
+func (t *Telemetry) MetricsExportedAt() time.Time {
+	if t.metricExporter != nil {
+		if at := t.metricExporter.exportedAt.Load(); at != nil {
+			return *at
+		}
+	}
+	return time.Time{}
 }
 
 // FlushSpans exports the spans that have ended. The provider keeps working.
@@ -121,20 +154,25 @@ func Setup(ctx context.Context, c Config) (*Telemetry, error) {
 	)
 
 	var meterProvider *sdkmetric.MeterProvider
+	var timed *timedExporter
 	if c.Metrics {
 		reader := c.MetricReader
 		if reader == nil {
-			options, err := metricOptions(ctx)
-			if err != nil {
-				return nil, err
+			exporter := c.MetricExporter
+			if exporter == nil {
+				options, err := metricOptions(ctx)
+				if err != nil {
+					return nil, err
+				}
+				exporter, err = otlpmetricgrpc.New(ctx, options...)
+				if err != nil {
+					return nil, fmt.Errorf("creating the metric exporter: %w", err)
+				}
 			}
-			exporter, err := otlpmetricgrpc.New(ctx, options...)
-			if err != nil {
-				return nil, fmt.Errorf("creating the metric exporter: %w", err)
-			}
+			timed = &timedExporter{Exporter: exporter}
 			// The interval comes from OTEL_METRIC_EXPORT_INTERVAL, 60 s by
 			// default.
-			reader = sdkmetric.NewPeriodicReader(exporter, sdkmetric.WithMaxExportBatchSize(maxMetricBatch))
+			reader = sdkmetric.NewPeriodicReader(timed, sdkmetric.WithMaxExportBatchSize(maxMetricBatch))
 		}
 		meterProvider = sdkmetric.NewMeterProvider(
 			sdkmetric.WithReader(reader),
@@ -147,7 +185,7 @@ func Setup(ctx context.Context, c Config) (*Telemetry, error) {
 		otel.SetMeterProvider(meterProvider)
 	}
 
-	return &Telemetry{tracerProvider: tracerProvider, meterProvider: meterProvider}, nil
+	return &Telemetry{tracerProvider: tracerProvider, meterProvider: meterProvider, metricExporter: timed}, nil
 }
 
 // newResource builds the resource by hand rather than with the GCP

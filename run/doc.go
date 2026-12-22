@@ -40,6 +40,22 @@
 // seconds and Main flushes telemetry in what's left. A second SIGTERM or
 // interrupt exits at once.
 //
+// # Exporting from idle instances
+//
+// With request-based billing, Cloud Run gives an instance CPU only during
+// requests, probes and shutdown, so the OpenTelemetry SDK's export timers
+// stall while it's idle. Serve therefore also exports during health probes,
+// when no request is active, so a service that scales to zero should have a
+// liveness probe. TELEMETRY_FLUSH changes that:
+//
+//   - probe, the default, exports during health probes.
+//   - idle also exports before the last active request ends. That response
+//     waits for the export, for up to 2 seconds.
+//   - batch leaves exports to the SDK's timers and Main's flush at shutdown.
+//
+// Metrics are never exported this way within 5 seconds of the last export,
+// because Cloud Monitoring would reject them. They wait for a later probe.
+//
 // # Instance information
 //
 // Functions that read Cloud Run's environment variables, such as [Service],
@@ -50,9 +66,9 @@
 //
 // Every setting is taken from an option in code first, then an environment
 // variable, then a default. Deployment choices live in environment
-// variables: PORT, LOG_LEVEL, OTEL_SDK_DISABLED, OTEL_TRACES_SAMPLER,
-// OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_RESOURCE_ATTRIBUTES and the rest of the
-// OpenTelemetry SDK's variables. GOOGLE_CLOUD_PROJECT and
+// variables: PORT, LOG_LEVEL, TELEMETRY_FLUSH, OTEL_SDK_DISABLED,
+// OTEL_TRACES_SAMPLER, OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_RESOURCE_ATTRIBUTES
+// and the rest of the OpenTelemetry SDK's variables. GOOGLE_CLOUD_PROJECT and
 // GOOGLE_CLOUD_REGION override the metadata server, which helps locally and
 // in tests.
 package run
