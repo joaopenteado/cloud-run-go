@@ -47,6 +47,8 @@ func main() {
 - **Health checks.** `/health/ready` for startup and readiness probes, with your own checks, and `/health/live` for liveness probes.
 - **Shutdown.** SIGTERM cancels the context. `Serve` drains requests for up to 8 seconds, and `Main` flushes telemetry within the 10 seconds Cloud Run allows before SIGKILL, even if your function is still running.
 
+- **Flushing on services that scale to zero.** With request-based billing, Cloud Run gives an instance CPU only during requests, probes and shutdown, so OpenTelemetry's export timers stall while it's idle. `Serve` therefore also exports traces and metrics during health probes, which adds no latency to requests. Set `TELEMETRY_FLUSH=idle` to export as well before the last active request ends, at the cost of up to 2 seconds on that response.
+
 Point the probes at the health endpoints when you deploy:
 
 ```sh
@@ -56,6 +58,8 @@ gcloud run deploy my-service --source . \
 ```
 
 Set `periodSeconds=1` on the startup probe. The default is 10, so a first probe that arrives before the server listens can delay a cold start by that long.
+
+The liveness probe also sets how late telemetry can be from an idle instance: 10 seconds by default. Without one, it waits for the next request or for shutdown, up to 15 minutes later, and is lost if the instance crashes first. A service that works between requests needs instance-based billing (`--no-cpu-throttling`), which also keeps the export timers running.
 
 In a worker pool, run the worker and `run.Serve(ctx, nil)` in an `errgroup` and wait for both, as in [`examples/workerpool`](examples/workerpool). `Main` exits when your function returns, so work left in a goroutine is lost.
 
@@ -67,6 +71,7 @@ In a worker pool, run the worker and `run.Serve(ctx, nil)` in an `errgroup` and 
 | `PORT` | Port to listen on, on all interfaces. Cloud Run sets it. Without it, `Serve` listens on `localhost:8080` when run locally. |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_REGION` | Override the metadata server, for local runs and tests. |
 | `GOOGLE_CLOUD_QUOTA_PROJECT` | Project billed for telemetry sent with user credentials, when running locally with `run.WithTelemetry(true)`. Defaults to the quota project of `gcloud auth application-default login`. |
+| `TELEMETRY_FLUSH` | When `Serve` exports telemetry, besides OpenTelemetry's timers and shutdown: `probe` (default) during health probes, `idle` also before the last active request ends, or `batch` for neither. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing and metrics off. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Send telemetry somewhere other than Google, such as a local collector. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. The default, `parentbased_always_on`, follows Cloud Run's decision for requests. |

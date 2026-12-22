@@ -23,6 +23,8 @@ const (
 	projectVariable      = "GOOGLE_CLOUD_PROJECT"
 	regionVariable       = "GOOGLE_CLOUD_REGION"
 	sdkDisabledVariable  = "OTEL_SDK_DISABLED"
+
+	telemetryFlushVariable = "TELEMETRY_FLUSH"
 )
 
 // Service returns the name of the Cloud Run service, or "" outside a

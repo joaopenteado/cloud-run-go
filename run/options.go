@@ -23,6 +23,7 @@ type mainOptions struct {
 	// Set by tests.
 	stdout, stderr io.Writer
 	spanExporter   sdktrace.SpanExporter
+	metricExporter sdkmetric.Exporter
 	metricReader   sdkmetric.Reader
 }
 

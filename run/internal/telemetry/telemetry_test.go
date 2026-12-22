@@ -123,14 +123,40 @@ func TestSetupWithCollector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	counter, err := otel.Meter("test").Int64Counter("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.Add(context.Background(), 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	// The metric reader exports even with no metrics, and nothing listens,
-	// so shutdown fails; it must still return by the deadline.
+	// Nothing listens, so shutdown fails; it must still return by the
+	// deadline.
 	start := time.Now()
-	telemetry.Shutdown(ctx)
+	if err := telemetry.Shutdown(ctx); err == nil {
+		t.Error("shutdown succeeded with nothing to export to")
+	}
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("shutdown took %v, past its 100ms deadline", elapsed)
+	}
+}
+
+// TestEmptyMetricExports checks that a program with no instruments doesn't
+// wait for exports of nothing.
+func TestEmptyMetricExports(t *testing.T) {
+	restoreProviders(t)
+	stubCredentials(t, errors.New("must not be called"))
+	t.Setenv(endpointVariable, "http://localhost:4317")
+	telemetry, err := Setup(context.Background(), Config{ServiceName: "api", Metrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing listens, so a real export would fail.
+	if err := telemetry.FlushMetrics(t.Context()); err != nil {
+		t.Errorf("FlushMetrics = %v, want nil", err)
+	}
+	if at := telemetry.MetricsExportedAt(); !at.IsZero() {
+		t.Errorf("MetricsExportedAt = %v, want the zero time", at)
 	}
 }
 

@@ -44,6 +44,10 @@ const (
 // never reach h and aren't traced. Point both the startup and readiness
 // probes at /health/ready.
 //
+// When the context comes from [Main], Serve also exports telemetry during
+// those probes, and before the last active request ends if TELEMETRY_FLUSH is
+// idle. The package documentation explains why.
+//
 // A nil h serves only the probes, for a worker pool. Run the worker beside
 // Serve in an errgroup and wait for both: with no requests to drain, Serve
 // returns as soon as ctx is cancelled, and Main exits when its function
@@ -90,7 +94,7 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 
 	// http.Server doesn't track hijacked connections, so count handlers.
 	var handlers sync.WaitGroup
-	handler := newHandler(h, &draining, o.checks)
+	handler := flusherFromContext(ctx).wrap(newHandler(h, &draining, o.checks), &draining)
 
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

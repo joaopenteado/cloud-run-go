@@ -52,7 +52,7 @@ const instrumentationName = "github.com/penteado-cloud/cloud-run-go/run"
 //
 // Before calling fn, Main sets up logging and, on Cloud Run, telemetry, as
 // the package documentation describes. It fails at startup, before fn runs,
-// if LOG_LEVEL or a job's task variables are malformed.
+// if LOG_LEVEL, TELEMETRY_FLUSH or a job's task variables are malformed.
 //
 // The context passed to fn is cancelled on SIGTERM or interrupt. A second
 // signal exits at once with status 1. When fn returns, Main flushes
@@ -164,6 +164,11 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 		logger.ErrorContext(ctx, "invalid configuration", "error", err)
 		return 1
 	}
+	flushing, err := flushModeFromEnvironment()
+	if err != nil {
+		logger.ErrorContext(ctx, "invalid configuration", "error", err)
+		return 1
+	}
 	for _, err := range instance.errors {
 		logger.WarnContext(ctx, "metadata lookup failed", "error", err)
 	}
@@ -189,6 +194,7 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 			OnCloudRun:     onCloudRun,
 			Metrics:        metricsOn,
 			SpanExporter:   o.spanExporter,
+			MetricExporter: o.metricExporter,
 			MetricReader:   o.metricReader,
 		})
 		if err != nil {
@@ -196,6 +202,14 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 			logger.ErrorContext(ctx, "telemetry is off", "error", err)
 		} else {
 			flushSpans, flushMetrics, shutdownTelemetry = t.FlushSpans, t.FlushMetrics, t.Shutdown
+			if flushing != flushInBatch {
+				ctx = contextWithFlusher(ctx, &flusher{
+					spans:             t.FlushSpans,
+					metrics:           t.FlushMetrics,
+					metricsExportedAt: t.MetricsExportedAt,
+					whenIdle:          flushing == flushOnIdle,
+				})
+			}
 		}
 	}
 
@@ -255,7 +269,7 @@ func run(ctx context.Context, fn func(ctx context.Context) error, options ...Opt
 	})
 	go onOverrun(overrunMetricFlush, flushMetrics)
 
-	err := call(ctx, fn)
+	err = call(ctx, fn)
 	close(returned)
 
 	code := 0
