@@ -312,6 +312,40 @@ func (e *recordingExporter) spans() tracetest.SpanStubs {
 	return e.recorded
 }
 
+// recordingMetricExporter keeps the names of exported metrics.
+type recordingMetricExporter struct {
+	mu       sync.Mutex
+	exported []string
+}
+
+func (*recordingMetricExporter) Temporality(kind sdkmetric.InstrumentKind) metricdata.Temporality {
+	return sdkmetric.DefaultTemporalitySelector(kind)
+}
+
+func (*recordingMetricExporter) Aggregation(kind sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+	return sdkmetric.DefaultAggregationSelector(kind)
+}
+
+func (e *recordingMetricExporter) Export(_ context.Context, data *metricdata.ResourceMetrics) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, scope := range data.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			e.exported = append(e.exported, m.Name)
+		}
+	}
+	return nil
+}
+
+func (*recordingMetricExporter) ForceFlush(context.Context) error { return nil }
+func (*recordingMetricExporter) Shutdown(context.Context) error   { return nil }
+
+func (e *recordingMetricExporter) names() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.exported)
+}
+
 // deadlineExporter records the deadline it's given to shut down.
 type deadlineExporter struct {
 	mu       sync.Mutex
@@ -363,6 +397,94 @@ func TestFlushBudget(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestOverrunFlush checks that a job still running near the end of the
+// shutdown window exports its span and metrics before Cloud Run kills it.
+func TestOverrunFlush(t *testing.T) {
+	spans := new(recordingExporter)
+	metrics := new(recordingMetricExporter)
+	synctest.Test(t, func(t *testing.T) {
+		// The periodic reader starts a goroutine, so make it in the bubble.
+		options := telemetryTest(t, spans, sdkmetric.NewPeriodicReader(metrics))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(time.Second, cancel)
+
+		run(ctx, func(ctx context.Context) error {
+			counter, err := otel.Meter("app").Int64Counter("rows.imported")
+			if err != nil {
+				return err
+			}
+			counter.Add(ctx, 1000)
+
+			// 8.4 seconds after the cancellation, nothing has been flushed.
+			time.Sleep(9400 * time.Millisecond)
+			if got := len(spans.spans()); got != 0 {
+				t.Errorf("exported %d spans before the flush was due", got)
+			}
+			time.Sleep(200 * time.Millisecond)
+			synctest.Wait()
+			// Cloud Run would kill the process soon after this.
+			if got := spans.spans(); len(got) != 1 || got[0].Name != "nightly" || got[0].Status.Code != codes.Error {
+				t.Errorf("spans = %v, want the job span with an error status", got)
+			}
+			if got := metrics.names(); !slices.Contains(got, "rows.imported") {
+				t.Errorf("metrics = %q, want rows.imported", got)
+			}
+			return nil
+		}, options...)
+	})
+}
+
+// TestStopAfterSignal checks how fn's error is reported once the context is
+// cancelled.
+func TestStopAfterSignal(t *testing.T) {
+	cause := errors.New("received terminated")
+	for _, test := range []struct {
+		name     string
+		job      bool
+		err      error
+		code     int
+		severity string
+		message  string
+	}{
+		{"context error", false, context.Canceled, 0, "INFO", "stopped"},
+		{"wrapped", false, fmt.Errorf("pulling: %w", context.Canceled), 0, "INFO", "stopped"},
+		{"cause", false, fmt.Errorf("pulling: %w", cause), 0, "INFO", "stopped"},
+		{"real failure", false, errors.New("boom"), 1, "ERROR", "exiting"},
+		{"joined with a real failure", false, errors.Join(context.Canceled, errors.New("boom")), 1, "ERROR", "exiting"},
+		{"job", true, context.Canceled, 1, "WARNING", "stopped before finishing"},
+		{"job failure", true, errors.New("boom"), 1, "ERROR", "exiting"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stdout, option := onCloudRun(t)
+			if test.job {
+				t.Setenv(serviceVariable, "")
+				t.Setenv(jobVariable, "nightly")
+			}
+			ctx, cancel := context.WithCancelCause(context.Background())
+			code := run(ctx, func(context.Context) error {
+				cancel(cause)
+				return test.err
+			}, option)
+			if code != test.code {
+				t.Errorf("run() = %d, want %d", code, test.code)
+			}
+			entry := stdout.find(t, test.message)
+			if entry["severity"] != test.severity {
+				t.Errorf("severity = %v, want %v", entry["severity"], test.severity)
+			}
+		})
+	}
+
+	t.Run("without a signal", func(t *testing.T) {
+		stdout, option := onCloudRun(t)
+		code := run(context.Background(), func(context.Context) error { return context.Canceled }, option)
+		if code != 1 || stdout.find(t, "exiting")["severity"] != "ERROR" {
+			t.Errorf("run() = %d, want 1 and an ERROR: nothing asked the program to stop", code)
+		}
+	})
 }
 
 // TestHelperProcess is the program the signal tests run. It does nothing in

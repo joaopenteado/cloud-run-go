@@ -119,7 +119,7 @@ func TestSetupWithCollector(t *testing.T) {
 	stubCredentials(t, errors.New("must not be called"))
 	// Exporters connect lazily, so nothing needs to listen here.
 	t.Setenv(endpointVariable, "http://localhost:4317")
-	shutdown, err := Setup(context.Background(), Config{ServiceName: "api", Metrics: true})
+	telemetry, err := Setup(context.Background(), Config{ServiceName: "api", Metrics: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestSetupWithCollector(t *testing.T) {
 	// The metric reader exports even with no metrics, and nothing listens,
 	// so shutdown fails; it must still return by the deadline.
 	start := time.Now()
-	shutdown(ctx)
+	telemetry.Shutdown(ctx)
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("shutdown took %v, past its 100ms deadline", elapsed)
 	}
@@ -140,7 +140,7 @@ func TestResourceEnvironmentOverrides(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
 	exporter := tracetest.NewInMemoryExporter()
 	reader := sdkmetric.NewManualReader()
-	shutdown, err := Setup(context.Background(), Config{
+	telemetry, err := Setup(context.Background(), Config{
 		Project:      "p",
 		Region:       "r",
 		InstanceID:   "i",
@@ -152,7 +152,7 @@ func TestResourceEnvironmentOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer shutdown(context.Background())
+	defer telemetry.Shutdown(context.Background())
 
 	_, span := otel.Tracer("test").Start(context.Background(), "span")
 	span.End()

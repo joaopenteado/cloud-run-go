@@ -6,6 +6,7 @@ require (
 	github.com/penteado-cloud/cloud-run-go/run v0.0.0-00010101000000-000000000000
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
+	golang.org/x/sync v0.25.0
 )
 
 require (

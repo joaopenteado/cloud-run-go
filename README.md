@@ -38,29 +38,33 @@ func main() {
 }
 ```
 
-[`examples`](examples) has a complete service and job.
+[`examples`](examples) has a complete service, job and worker pool.
 
 ## What you get
 
 - **Logging.** `slog` writes Cloud Logging JSON on Cloud Run, nested under each request's log through the trace ID, and text locally. `LOG_LEVEL` sets the level. Errors carry Error Reporting's fields, including the stack of a panic.
 - **Tracing and metrics.** On Cloud Run, traces and your own metrics go over OTLP to `telemetry.googleapis.com` with Application Default Credentials. The service account needs `roles/telemetry.writer`. Requests join the trace Cloud Run starts. The library records no metrics of its own, because Cloud Run's request metrics are free. Standard `OTEL_*` variables configure the rest, and `OTEL_SDK_DISABLED=true` turns telemetry off.
 - **Health checks.** `/health/ready` for startup and readiness probes, with your own checks, and `/health/live` for liveness probes.
-- **Shutdown.** SIGTERM cancels the context. `Serve` drains requests for up to 8 seconds, and `Main` flushes telemetry within the 10 seconds Cloud Run allows before SIGKILL.
+- **Shutdown.** SIGTERM cancels the context. `Serve` drains requests for up to 8 seconds, and `Main` flushes telemetry within the 10 seconds Cloud Run allows before SIGKILL, even if your function is still running.
 
 Point the probes at the health endpoints when you deploy:
 
 ```sh
 gcloud run deploy my-service --source . \
-  --startup-probe httpGet.path=/health/ready \
+  --startup-probe httpGet.path=/health/ready,periodSeconds=1,failureThreshold=60 \
   --liveness-probe httpGet.path=/health/live
 ```
+
+Set `periodSeconds=1` on the startup probe. The default is 10, so a first probe that arrives before the server listens can delay a cold start by that long.
+
+In a worker pool, run the worker and `run.Serve(ctx, nil)` in an `errgroup` and wait for both, as in [`examples/workerpool`](examples/workerpool). `Main` exits when your function returns, so work left in a goroutine is lost.
 
 ## Configuration
 
 | Variable | Effect |
 |---|---|
 | `LOG_LEVEL` | `debug`, `info` (default), `warn` or `error`. |
-| `PORT` | Port to listen on. Cloud Run sets it; the local default is 8080. |
+| `PORT` | Port to listen on, on all interfaces. Cloud Run sets it. Without it, `Serve` listens on `localhost:8080` when run locally. |
 | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_REGION` | Override the metadata server, for local runs and tests. |
 | `GOOGLE_CLOUD_QUOTA_PROJECT` | Project billed for telemetry sent with user credentials, when running locally with `run.WithTelemetry(true)`. Defaults to the quota project of `gcloud auth application-default login`. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing and metrics off. |

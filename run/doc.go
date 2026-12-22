@@ -31,6 +31,10 @@
 // records none of its own, because Cloud Run already provides request
 // metrics for free.
 //
+// A worker pool pulls work until its context is cancelled. If it also needs
+// HTTP probes, it runs Serve with a nil handler beside the worker, and waits
+// for both.
+//
 // The context passed to the function is cancelled on SIGTERM. Cloud Run
 // sends SIGKILL 10 seconds later, so [Serve] drains requests for up to 8
 // seconds and Main flushes telemetry in what's left. A second SIGTERM or

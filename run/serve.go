@@ -34,16 +34,20 @@ const (
 // seconds (see [WithDrainTimeout]). It returns nil after a shutdown, or the
 // error that stopped the server.
 //
-// It listens on PORT, or 8080 if PORT isn't set: on all interfaces on Cloud
-// Run, and on localhost elsewhere. A Cloud Run service sets PORT only for
+// It listens on all interfaces at PORT. If PORT isn't set, it listens on port
+// 8080, only on localhost unless it's on Cloud Run. A Cloud Run service sets PORT only for
 // its ingress container, so in a sidecar Serve fails rather than guess. In
 // a job, which shouldn't listen, Serve fails too.
 //
 // Serve answers Cloud Run's probes at /health/ready, for startup and
 // readiness probes, and /health/live, for liveness probes. Those requests
 // never reach h and aren't traced. Point both the startup and readiness
-// probes at /health/ready. A nil h serves only the probes, which suits a
-// worker pool.
+// probes at /health/ready.
+//
+// A nil h serves only the probes, for a worker pool. Run the worker beside
+// Serve in an errgroup and wait for both: with no requests to drain, Serve
+// returns as soon as ctx is cancelled, and Main exits when its function
+// returns.
 //
 // Every other request gets a server span, joined to the trace Cloud Run
 // starts, and a context that slog handlers use to correlate logs with the
@@ -51,7 +55,10 @@ const (
 // 500, or ends the connection if the response has started.
 //
 // Request contexts aren't cancelled when ctx is: they're cancelled when
-// draining ends, so requests in flight can finish.
+// draining ends, so requests in flight can finish. Hijacked connections, such
+// as WebSockets, never finish by themselves, so once all other requests have
+// ended, Serve cancels their contexts and gives their handlers the rest of
+// the drain timeout to return.
 func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 	o := serveOptions{drainTimeout: defaultDrainTimeout}
 	for _, option := range options {
@@ -81,8 +88,16 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 	requestContext, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelRequests()
 
+	// http.Server doesn't track hijacked connections, so count handlers.
+	var handlers sync.WaitGroup
+	handler := newHandler(h, &draining, o.checks)
+
 	server := &http.Server{
-		Handler:           newHandler(h, &draining, o.checks),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handlers.Add(1)
+			defer handlers.Done()
+			handler.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		BaseContext:       func(net.Listener) context.Context { return requestContext },
 	}
@@ -109,8 +124,21 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), o.drainTimeout)
 	defer cancelDrain()
 	err := server.Shutdown(drainCtx)
-	// Cancel requests still running, then close their connections.
+	// Cancel requests still running, then close their connections. If Shutdown
+	// succeeded, the only handlers left are those of hijacked connections.
 	cancelRequests()
+	if err == nil {
+		finished := make(chan struct{})
+		go func() {
+			handlers.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-drainCtx.Done():
+			err = drainCtx.Err()
+		}
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		slog.WarnContext(ctx, "requests still running after the drain timeout", "timeout", o.drainTimeout)
 		err = server.Close()
@@ -124,17 +152,18 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 
 func listenAddress() (string, error) {
 	port := os.Getenv(portVariable)
+	// Listen on all interfaces, as Cloud Run needs, and so does a container
+	// run locally with `docker run -e PORT=8080 -p 8080:8080`.
+	host := ""
 	if port == "" {
 		if Service() != "" {
 			return "", fmt.Errorf("run: %s isn't set; in a Cloud Run service, only the ingress container gets a port", portVariable)
 		}
 		port = "8080"
-	}
-	host := "localhost"
-	if OnCloudRun() {
-		// Cloud Run sends requests to all interfaces. Locally, localhost
-		// avoids firewall prompts for every new binary.
-		host = ""
+		if !OnCloudRun() {
+			// Avoids a firewall prompt for every new binary.
+			host = "localhost"
+		}
 	}
 	return net.JoinHostPort(host, port), nil
 }

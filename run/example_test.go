@@ -29,13 +29,16 @@ func ExampleMain_job() {
 	})
 }
 
+// A worker pool that doesn't use HTTP probes needs no server. To answer probes
+// as well, run Serve with a nil handler beside the worker, as
+// examples/workerpool in the repository does.
 func ExampleMain_workerPool() {
 	run.Main(func(ctx context.Context) error {
-		go func() {
-			// Pull work until ctx is cancelled.
-		}()
-		// Serve only the health checks.
-		return run.Serve(ctx, nil)
+		for ctx.Err() == nil {
+			// Pull one message and finish it, even if ctx is cancelled
+			// meanwhile: Cloud Run allows 10 seconds after SIGTERM.
+		}
+		return nil
 	})
 }
 

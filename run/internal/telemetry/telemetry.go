@@ -51,9 +51,46 @@ type Config struct {
 	MetricReader sdkmetric.Reader
 }
 
-// Setup installs global tracer and meter providers and returns a function
-// that flushes and stops them.
-func Setup(ctx context.Context, c Config) (shutdown func(context.Context) error, err error) {
+// Telemetry holds the installed providers.
+type Telemetry struct {
+	tracerProvider *sdktrace.TracerProvider
+	meterProvider  *sdkmetric.MeterProvider // nil when metrics are off
+}
+
+// Flush exports everything recorded so far. The providers keep working.
+func (t *Telemetry) Flush(ctx context.Context) error {
+	calls := []func(context.Context) error{t.tracerProvider.ForceFlush}
+	if t.meterProvider != nil {
+		calls = append(calls, t.meterProvider.ForceFlush)
+	}
+	return inParallel(ctx, calls)
+}
+
+// Shutdown flushes and stops the providers.
+func (t *Telemetry) Shutdown(ctx context.Context) error {
+	calls := []func(context.Context) error{t.tracerProvider.Shutdown}
+	if t.meterProvider != nil {
+		calls = append(calls, t.meterProvider.Shutdown)
+	}
+	return inParallel(ctx, calls)
+}
+
+// inParallel makes all calls at once, so that a slow one doesn't use up the
+// others' time, and joins their errors.
+func inParallel(ctx context.Context, calls []func(context.Context) error) error {
+	errs := make(chan error, len(calls))
+	for _, call := range calls {
+		go func() { errs <- call(ctx) }()
+	}
+	var all []error
+	for range calls {
+		all = append(all, <-errs)
+	}
+	return errors.Join(all...)
+}
+
+// Setup installs global tracer and meter providers.
+func Setup(ctx context.Context, c Config) (*Telemetry, error) {
 	res, err := newResource(ctx, c)
 	if err != nil {
 		return nil, err
@@ -77,7 +114,6 @@ func Setup(ctx context.Context, c Config) (shutdown func(context.Context) error,
 		sdktrace.WithBatcher(spanExporter),
 		sdktrace.WithResource(res),
 	)
-	shutdowns := []func(context.Context) error{tracerProvider.Shutdown}
 
 	var meterProvider *sdkmetric.MeterProvider
 	if c.Metrics {
@@ -99,7 +135,6 @@ func Setup(ctx context.Context, c Config) (shutdown func(context.Context) error,
 			sdkmetric.WithReader(reader),
 			sdkmetric.WithResource(res),
 		)
-		shutdowns = append(shutdowns, meterProvider.Shutdown)
 	}
 
 	otel.SetTracerProvider(tracerProvider)
@@ -107,17 +142,7 @@ func Setup(ctx context.Context, c Config) (shutdown func(context.Context) error,
 		otel.SetMeterProvider(meterProvider)
 	}
 
-	return func(ctx context.Context) error {
-		errs := make(chan error, len(shutdowns))
-		for _, shutdown := range shutdowns {
-			go func() { errs <- shutdown(ctx) }()
-		}
-		var all []error
-		for range shutdowns {
-			all = append(all, <-errs)
-		}
-		return errors.Join(all...)
-	}, nil
+	return &Telemetry{tracerProvider: tracerProvider, meterProvider: meterProvider}, nil
 }
 
 // newResource builds the resource by hand rather than with the GCP

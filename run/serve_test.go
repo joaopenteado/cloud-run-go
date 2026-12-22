@@ -481,7 +481,7 @@ func TestListenAddress(t *testing.T) {
 		wantErr     bool
 	}{
 		{name: "local default", want: "localhost:8080"},
-		{name: "local port", environment: map[string]string{portVariable: "9000"}, want: "localhost:9000"},
+		{name: "local port", environment: map[string]string{portVariable: "9000"}, want: ":9000"},
 		{name: "service", environment: map[string]string{serviceVariable: "api", portVariable: "8080"}, want: ":8080"},
 		{name: "sidecar", environment: map[string]string{serviceVariable: "api"}, wantErr: true},
 		{name: "worker pool", environment: map[string]string{workerPoolVariable: "pool"}, want: ":8080"},
@@ -617,4 +617,69 @@ func TestHijack(t *testing.T) {
 		cancel()
 		<-result
 	})
+}
+
+// TestHijackedHandlersFinish checks that a handler that took over its
+// connection is told to stop at shutdown, and gets time to do so.
+func TestHijackedHandlersFinish(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		goodbye time.Duration
+		// want is how long Serve takes after the cancellation.
+		want     time.Duration
+		finished bool
+	}{
+		{"in time", 2 * time.Second, 2 * time.Second, true},
+		{"too slow", time.Minute, defaultDrainTimeout, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearEnvironment(t)
+			logs := captureLogs(t)
+			synctest.Test(t, func(t *testing.T) {
+				hijacked := make(chan struct{})
+				var finished atomic.Bool
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					conn, buffered, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Errorf("Hijack: %v", err)
+						return
+					}
+					defer conn.Close()
+					buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+					buffered.Flush()
+					close(hijacked)
+					<-r.Context().Done()
+					time.Sleep(test.goodbye)
+					finished.Store(true)
+				})
+				client, cancel, result := startServe(t, h)
+				request, _ := http.NewRequest("GET", "http://service/socket", nil)
+				request.Header.Set("Connection", "Upgrade")
+				request.Header.Set("Upgrade", "echo")
+				response, err := client.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer response.Body.Close()
+				<-hijacked
+
+				start := time.Now()
+				cancel()
+				if err := <-result; err != nil {
+					t.Errorf("Serve = %v, want nil", err)
+				}
+				if elapsed := time.Since(start); elapsed != test.want {
+					t.Errorf("Serve returned %v after cancel, want %v", elapsed, test.want)
+				}
+				if finished.Load() != test.finished {
+					t.Errorf("handler finished = %v, want %v", finished.Load(), test.finished)
+				}
+				if !test.finished {
+					logs.find(t, "requests still running after the drain timeout")
+				}
+				// Let the handler end before the bubble does.
+				time.Sleep(test.goodbye)
+			})
+		})
+	}
 }
