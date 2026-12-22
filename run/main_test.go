@@ -425,15 +425,52 @@ func TestOverrunFlush(t *testing.T) {
 			}
 			time.Sleep(200 * time.Millisecond)
 			synctest.Wait()
-			// Cloud Run would kill the process soon after this.
-			if got := spans.spans(); len(got) != 1 || got[0].Name != "nightly" || got[0].Status.Code != codes.Error {
-				t.Errorf("spans = %v, want the job span with an error status", got)
+			if got := spans.spans(); len(got) != 1 || got[0].Name != "nightly" || len(got[0].Events) != 1 {
+				t.Errorf("spans = %v, want the job span with an event", got)
 			}
-			if got := metrics.names(); !slices.Contains(got, "rows.imported") {
+			if got := metrics.names(); len(got) != 0 {
+				t.Errorf("metrics = %q before their flush was due", got)
+			}
+			time.Sleep(500 * time.Millisecond)
+			synctest.Wait()
+			// Cloud Run would kill the process soon after this.
+			if got := metrics.names(); !slices.Equal(got, []string{"rows.imported"}) {
 				t.Errorf("metrics = %q, want rows.imported", got)
 			}
 			return nil
 		}, options...)
+	})
+}
+
+// TestLateFinish checks that a job that succeeds after its span was flushed
+// isn't traced as failed, and exports its metrics only once: Cloud Monitoring
+// would reject a second export so soon after the first.
+func TestLateFinish(t *testing.T) {
+	spans := new(recordingExporter)
+	metrics := new(recordingMetricExporter)
+	synctest.Test(t, func(t *testing.T) {
+		options := telemetryTest(t, spans, sdkmetric.NewPeriodicReader(metrics))
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		code := run(ctx, func(ctx context.Context) error {
+			counter, err := otel.Meter("app").Int64Counter("rows.imported")
+			if err != nil {
+				return err
+			}
+			time.Sleep(8800 * time.Millisecond)
+			counter.Add(ctx, 1000)
+			return nil
+		}, options...)
+		if code != 0 {
+			t.Errorf("run() = %d, want 0", code)
+		}
+		if got := spans.spans(); len(got) != 1 || got[0].Status.Code != codes.Unset {
+			t.Errorf("spans = %v, want the job span without an error status", got)
+		}
+		if got := metrics.names(); !slices.Equal(got, []string{"rows.imported"}) {
+			t.Errorf("metrics = %q, want rows.imported exported once", got)
+		}
 	})
 }
 

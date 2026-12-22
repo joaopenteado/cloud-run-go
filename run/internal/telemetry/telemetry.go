@@ -57,13 +57,18 @@ type Telemetry struct {
 	meterProvider  *sdkmetric.MeterProvider // nil when metrics are off
 }
 
-// Flush exports everything recorded so far. The providers keep working.
-func (t *Telemetry) Flush(ctx context.Context) error {
-	calls := []func(context.Context) error{t.tracerProvider.ForceFlush}
-	if t.meterProvider != nil {
-		calls = append(calls, t.meterProvider.ForceFlush)
+// FlushSpans exports the spans that have ended. The provider keeps working.
+func (t *Telemetry) FlushSpans(ctx context.Context) error {
+	return t.tracerProvider.ForceFlush(ctx)
+}
+
+// FlushMetrics exports the metrics recorded so far. The provider keeps
+// working.
+func (t *Telemetry) FlushMetrics(ctx context.Context) error {
+	if t.meterProvider == nil {
+		return nil
 	}
-	return inParallel(ctx, calls)
+	return t.meterProvider.ForceFlush(ctx)
 }
 
 // Shutdown flushes and stops the providers.
