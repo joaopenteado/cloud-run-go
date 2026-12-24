@@ -412,7 +412,7 @@ func TestTracing(t *testing.T) {
 	}
 }
 
-func TestH2C(t *testing.T) {
+func TestProtocols(t *testing.T) {
 	clearEnvironment(t)
 	captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -422,7 +422,7 @@ func TestH2C(t *testing.T) {
 		listener := newPipeListener()
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
-		go func() { result <- Serve(ctx, h, WithListener(listener), WithH2C()) }()
+		go func() { result <- Serve(ctx, h, WithListener(listener)) }()
 
 		for _, protocol := range []string{"HTTP/1.1", "HTTP/2.0"} {
 			transport := &http.Transport{DialContext: listener.dial, Protocols: new(http.Protocols)}

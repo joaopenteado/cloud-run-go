@@ -39,6 +39,9 @@ const (
 // its ingress container, so in a sidecar Serve fails rather than guess. In
 // a job, which shouldn't listen, Serve fails too.
 //
+// It accepts both HTTP/1 and HTTP/2 without TLS (h2c), so a service works
+// whether or not it's deployed with end-to-end HTTP/2.
+//
 // Serve answers Cloud Run's probes at /health/ready, for startup and
 // readiness probes, and /health/live, for liveness probes. Those requests
 // never reach h and aren't traced. Point both the startup and readiness
@@ -96,6 +99,11 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 	var handlers sync.WaitGroup
 	handler := flusherFromContext(ctx).wrap(newHandler(h, &draining, o.checks), &draining)
 
+	// The probes use HTTP/1 even in a service with end-to-end HTTP/2.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetUnencryptedHTTP2(true)
+
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handlers.Add(1)
@@ -104,11 +112,7 @@ func Serve(ctx context.Context, h http.Handler, options ...ServeOption) error {
 		}),
 		ReadHeaderTimeout: readHeaderTimeout,
 		BaseContext:       func(net.Listener) context.Context { return requestContext },
-	}
-	if o.h2c {
-		server.Protocols = new(http.Protocols)
-		server.Protocols.SetHTTP1(true)
-		server.Protocols.SetUnencryptedHTTP2(true)
+		Protocols:         protocols,
 	}
 	for _, fn := range o.server {
 		fn(server)
