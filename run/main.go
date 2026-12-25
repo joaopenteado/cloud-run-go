@@ -21,8 +21,8 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/penteado-cloud/cloud-run-go/run/internal/telemetry"
-	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+	"github.com/joaopenteado/cloud-run-go/run/internal/telemetry"
+	"github.com/joaopenteado/cloud-run-go/slogcloud"
 )
 
 const (
@@ -44,7 +44,7 @@ const (
 	startupLookupTimeout = 5 * time.Second
 )
 
-const instrumentationName = "github.com/penteado-cloud/cloud-run-go/run"
+const instrumentationName = "github.com/joaopenteado/cloud-run-go/run"
 
 // Main runs fn as the whole program and exits the process when it returns:
 // with status 0 if fn returns nil, and 1 if it returns an error or panics.
