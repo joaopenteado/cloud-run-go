@@ -1,19 +1,19 @@
 # cloud-run-go
 
-[![run reference](https://pkg.go.dev/badge/github.com/penteado-cloud/cloud-run-go/run.svg)](https://pkg.go.dev/github.com/penteado-cloud/cloud-run-go/run)
-[![slogcloud reference](https://pkg.go.dev/badge/github.com/penteado-cloud/cloud-run-go/slogcloud.svg)](https://pkg.go.dev/github.com/penteado-cloud/cloud-run-go/slogcloud)
+[![run reference](https://pkg.go.dev/badge/github.com/joaopenteado/cloud-run-go/run.svg)](https://pkg.go.dev/github.com/joaopenteado/cloud-run-go/run)
+[![slogcloud reference](https://pkg.go.dev/badge/github.com/joaopenteado/cloud-run-go/slogcloud.svg)](https://pkg.go.dev/github.com/joaopenteado/cloud-run-go/slogcloud)
 
 Go modules for programs on [Cloud Run](https://cloud.google.com/run): services, jobs and worker pools.
 
 | Module | What it holds |
 |---|---|
-| [`run`](run) ([docs](https://pkg.go.dev/github.com/penteado-cloud/cloud-run-go/run)) | `run.Main`, one entry point that sets up logging, tracing, custom metrics and graceful shutdown; `run.Serve`, an HTTP server with health checks and request draining; and functions describing the instance, such as `run.Service()`, `run.Task()` and `run.Project(ctx)`. |
-| [`slogcloud`](slogcloud) ([docs](https://pkg.go.dev/github.com/penteado-cloud/cloud-run-go/slogcloud)) | A `log/slog` handler that writes Cloud Logging's structured JSON, with trace correlation and Error Reporting fields. It works without `run`. |
+| [`run`](run) ([docs](https://pkg.go.dev/github.com/joaopenteado/cloud-run-go/run)) | `run.Main`, one entry point that sets up logging, tracing, custom metrics and graceful shutdown; `run.Serve`, an HTTP server with health checks and request draining; and functions describing the instance, such as `run.Service()`, `run.Task()` and `run.Project(ctx)`. |
+| [`slogcloud`](slogcloud) ([docs](https://pkg.go.dev/github.com/joaopenteado/cloud-run-go/slogcloud)) | A `log/slog` handler that writes Cloud Logging's structured JSON, with trace correlation and Error Reporting fields. It works without `run`. |
 
 ## Use
 
 ```sh
-go get github.com/penteado-cloud/cloud-run-go/run
+go get github.com/joaopenteado/cloud-run-go/run
 ```
 
 A service's `main` is one line:

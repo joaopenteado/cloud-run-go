@@ -12,7 +12,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/penteado-cloud/cloud-run-go/run"
+	"github.com/joaopenteado/cloud-run-go/run"
 )
 
 func main() {

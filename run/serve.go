@@ -17,7 +17,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/metric/noop"
 
-	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+	"github.com/joaopenteado/cloud-run-go/slogcloud"
 )
 
 const (

@@ -25,7 +25,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/penteado-cloud/cloud-run-go/run"
+	"github.com/joaopenteado/cloud-run-go/run"
 )
 
 func main() {

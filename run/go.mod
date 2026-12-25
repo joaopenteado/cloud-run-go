@@ -1,10 +1,10 @@
-module github.com/penteado-cloud/cloud-run-go/run
+module github.com/joaopenteado/cloud-run-go/run
 
 go 1.26.0
 
 require (
 	cloud.google.com/go/compute/metadata v0.10.0
-	github.com/penteado-cloud/cloud-run-go/slogcloud v0.1.0
+	github.com/joaopenteado/cloud-run-go/slogcloud v0.2.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc v1.48.0

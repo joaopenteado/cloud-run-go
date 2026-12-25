@@ -16,7 +16,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+	"github.com/joaopenteado/cloud-run-go/slogcloud"
 )
 
 // clearEnvironment unsets every variable the package reads, so tests don't

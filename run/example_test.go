@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/penteado-cloud/cloud-run-go/run"
+	"github.com/joaopenteado/cloud-run-go/run"
 )
 
 func ExampleMain_service() {
