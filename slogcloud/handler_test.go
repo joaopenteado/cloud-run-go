@@ -19,7 +19,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+	"github.com/joaopenteado/cloud-run-go/slogcloud"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden files in testdata")

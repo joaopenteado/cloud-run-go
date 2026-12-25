@@ -1,4 +1,4 @@
-module github.com/penteado-cloud/cloud-run-go/slogcloud
+module github.com/joaopenteado/cloud-run-go/slogcloud
 
 go 1.26.0
 

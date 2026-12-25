@@ -7,7 +7,7 @@ import (
 	"os"
 	"runtime/debug"
 
-	"github.com/penteado-cloud/cloud-run-go/slogcloud"
+	"github.com/joaopenteado/cloud-run-go/slogcloud"
 )
 
 func Example() {
